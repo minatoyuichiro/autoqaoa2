@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>autoQAOA - Quantum Optimization Studio</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/2.9.3/Chart.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/fmin@0.0.2/build/fmin.min.js"></script>
+    <style>
+        .mono { font-family: 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', monospace; }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 p-4">
+
+    <div class="max-w-7xl mx-auto">
+        <header class="mb-6 flex justify-between items-center bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+            <div>
+                <h1 class="text-2xl font-black text-slate-900 tracking-tighter italic">autoQAOA</h1>
+                <p class="text-xs text-indigo-500 font-bold uppercase tracking-widest">Autonomous Quantum Optimization</p>
+            </div>
+            <button id="run-btn" class="bg-indigo-600 text-white px-8 py-3 rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg active:scale-95">RUN SIMULATION</button>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-4 space-y-6">
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                    <h2 class="text-sm font-black text-slate-400 uppercase tracking-widest">System Configuration</h2>
+                    
+                    <div>
+                        <label class="block text-xs font-bold mb-1 text-slate-600">Number of Qubits (n)</label>
+                        <div class="flex gap-2">
+                            <input type="number" id="num-qubits" value="5" min="2" max="10" class="w-20 p-3 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none focus:border-indigo-500">
+                            <button id="gen-ham" class="flex-1 text-[10px] bg-slate-100 font-bold py-2 rounded-lg hover:bg-slate-200 transition-colors uppercase">Generate Default Ham</button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold mb-1 text-slate-600">Cost Hamiltonian (Hc)</label>
+                        <textarea id="qubo" rows="3" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg mono text-xs outline-none focus:border-indigo-500"></textarea>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold mb-1 text-slate-600">Mixer (Hm)</label>
+                        <input type="text" id="mixer" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg mono text-xs outline-none">
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-4">
+                        <select id="initialState" class="p-3 bg-slate-50 border border-slate-200 rounded-lg font-bold text-xs outline-none">
+                            <option value="H">|+> Start</option>
+                            <option value="0">|0> Start</option>
+                        </select>
+                        <input type="number" id="step" value="2" min="1" class="p-3 bg-slate-50 border border-slate-200 rounded-lg outline-none text-xs font-bold">
+                    </div>
+                </div>
+
+                <div class="bg-slate-900 p-6 rounded-2xl shadow-xl text-white">
+                    <h2 class="text-xs font-black text-slate-500 uppercase tracking-widest mb-4">Live Performance</h2>
+                    <div id="status" class="text-sm mono text-indigo-400 mb-2">Ready.</div>
+                    <div class="flex items-baseline gap-2">
+                        <span id="cost-val" class="text-4xl font-light italic text-indigo-100">---</span>
+                        <span class="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Energy</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="lg:col-span-8 space-y-6">
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <h2 class="text-sm font-black text-slate-400 uppercase tracking-widest mb-2">Energy Convergence</h2>
+                    <div class="h-32"><canvas id="energyChart"></canvas></div>
+                </div>
+
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <h2 class="text-sm font-black text-slate-400 uppercase tracking-widest mb-4">Decomposed Circuit</h2>
+                    <div id="detailed-circuit" class="overflow-x-auto bg-slate-50 rounded-xl p-4 border border-slate-100 min-h-[120px]"></div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                        <h2 class="text-sm font-black text-slate-400 uppercase tracking-widest mb-4">Probabilities</h2>
+                        <div class="h-56"><canvas id="probChart"></canvas></div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                        <h2 class="text-sm font-black text-slate-400 uppercase tracking-widest mb-4">Top Rankings</h2>
+                        <table class="w-full text-xs text-left">
+                            <tbody id="subresult" class="divide-y divide-slate-100 font-mono"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+/** Logic Engine */
+class QAOAEngine {
+    constructor(n) {
+        this.n = n;
+        this.size = Math.pow(2, n);
+        this.re = new Float64Array(this.size);
+        this.im = new Float64Array(this.size);
+    }
+    init(type) {
+        this.re.fill(0); this.im.fill(0);
+        if (type === 'H') { this.re.fill(1.0 / Math.sqrt(this.size)); } 
+        else { this.re[0] = 1.0; }
+    }
+    applyStep(gamma, beta, hCost, hMix) {
+        for (let i = 0; i < this.size; i++) {
+            let e = 0;
+            for (const t of hCost) {
+                let pop = 0, tmp = i & t.mask;
+                while(tmp) { tmp &= (tmp - 1); pop++; }
+                e += (pop % 2 === 0 ? 1 : -1) * t.coeff;
+            }
+            const cos = Math.cos(-gamma * e), sin = Math.sin(-gamma * e);
+            const r = this.re[i], m = this.im[i];
+            this.re[i] = r * cos - m * sin;
+            this.im[i] = r * sin + m * cos;
+        }
+        for (const t of hMix) {
+            const bit = t.mask;
+            const cos = Math.cos(beta * t.coeff), sin = Math.sin(beta * t.coeff);
+            for (let i = 0; i < this.size; i++) {
+                if (!(i & bit)) {
+                    const j = i | bit;
+                    const r_i = this.re[i], m_i = this.im[i], r_j = this.re[j], m_j = this.im[j];
+                    this.re[i] = r_i * cos + m_j * sin;
+                    this.im[i] = m_i * cos - r_j * sin;
+                    this.re[j] = r_j * cos + m_i * sin;
+                    this.im[j] = m_j * cos - r_i * sin;
+                }
+            }
+        }
+    }
+    getExp(hCost) {
+        let avg = 0;
+        for (let i = 0; i < this.size; i++) {
+            const p = this.re[i]**2 + this.im[i]**2;
+            let e = 0;
+            for (const t of hCost) {
+                let pop = 0, tmp = i & t.mask; while(tmp){tmp&=(tmp-1); pop++;}
+                e += (pop%2===0?1:-1)*t.coeff;
+            }
+            avg += p * e;
+        }
+        return avg;
+    }
+}
+
+/** Helper Functions */
+function parse(str, n) {
+    const parts = str.replace(/\s+/g, '').match(/[+-]?[^+-]+/g) || [];
+    return parts.map(p => {
+        const m = p.match(/([+-]?\d*\.?\d*)\*?([XYZI]+)/);
+        if(!m) return null;
+        let c = (m[1]==="" || m[1]==="+") ? 1 : (m[1]==="-") ? -1 : parseFloat(m[1]);
+        let mask = 0, op = m[2];
+        if(op.length !== n) return null;
+        for(let i=0; i<op.length; i++) if(op[op.length-1-i]!=='I') mask |= (1<<i);
+        return {mask, coeff: c, n: op.length};
+    }).filter(x => x);
+}
+
+function generateDefault() {
+    const n = parseInt(document.getElementById('num-qubits').value);
+    let hCost = "";
+    for(let i=0; i<n; i++) {
+        let op = Array(n).fill('I');
+        op[i] = 'Z'; op[(i+1)%n] = 'Z';
+        hCost += (i===0 ? "" : " + ") + (Math.random()*1.5).toFixed(1) + "*" + op.join('');
+    }
+    document.getElementById('qubo').value = hCost;
+    
+    let hMix = [];
+    for(let i=0; i<n; i++) {
+        let op = Array(n).fill('I'); op[i] = 'X';
+        hMix.push("1.0*" + op.join(''));
+    }
+    document.getElementById('mixer').value = hMix.join(' + ');
+}
+
+/** UI & Charts */
+let energyChart, probChart;
+function initCharts() {
+    energyChart = new Chart(document.getElementById('energyChart'), {
+        type: 'line',
+        data: { labels: [], datasets: [{ data: [], borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.05)', fill: true, pointRadius: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, legend: { display: false }, animation: false, scales: { xAxes: [{ display: false }] } }
+    });
+    probChart = new Chart(document.getElementById('probChart'), {
+        type: 'bar',
+        data: { labels: [], datasets: [{ data: [], backgroundColor: '#6366f1' }] },
+        options: { responsive: true, maintainAspectRatio: false, legend: { display: false } }
+    });
+}
+
+function drawCircuit(numQ, hCost, hMix, initType) {
+    const wireGap = 25, padding = 20;
+    let x = 40, svg = "";
+    for(let i=0; i<numQ; i++) {
+        const y = padding + i*wireGap;
+        svg += `<line x1="10" y1="${y}" x2="1500" y2="${y}" stroke="#e2e8f0" stroke-width="1" />`;
+        svg += `<text x="5" y="${y+4}" font-size="9" class="fill-slate-400 mono">q${numQ-1-i}</text>`;
+    }
+    if(initType === 'H') {
+        for(let i=0; i<numQ; i++) svg += gate(x, padding+i*wireGap, "H", "#6366f1");
+        x += 40;
+    }
+    hCost.forEach(term => {
+        const bits = [];
+        for(let i=0; i<numQ; i++) if((term.mask >> i) & 1) bits.push(numQ-1-i);
+        if(bits.length === 2) {
+            svg += cnot(x, padding+bits[0]*wireGap, padding+bits[1]*wireGap); x += 25;
+            svg += gate(x, padding+bits[1]*wireGap, "Rz", "#f59e0b"); x += 25;
+            svg += cnot(x, padding+bits[0]*wireGap, padding+bits[1]*wireGap); x += 35;
+        }
+    });
+    svg += `<line x1="${x-10}" y1="5" x2="${x-10}" y2="${numQ*wireGap+padding}" stroke="#cbd5e1" stroke-dasharray="3" />`;
+    x += 15;
+    hMix.forEach(term => {
+        for(let i=0; i<numQ; i++) if((term.mask >> i) & 1) svg += gate(x, padding+(numQ-1-i)*wireGap, "Rx", "#10b981");
+    });
+    x += 35;
+    document.getElementById('detailed-circuit').innerHTML = `<svg viewBox="0 0 ${x+20} ${numQ*wireGap+padding*2}" class="h-40">${svg}</svg>`;
+}
+const gate = (x, y, l, c) => `<rect x="${x-10}" y="${y-10}" width="20" height="20" fill="${c}" rx="2" /><text x="${x}" y="${y+3}" text-anchor="middle" fill="white" font-size="8" font-weight="bold">${l}</text>`;
+const cnot = (x, y1, y2) => `<line x1="${x}" y1="${y1}" x2="${x}" y2="${y2}" stroke="#64748b" /><circle cx="${x}" cy="${y1}" r="3" fill="#64748b" /><circle cx="${x}" cy="${y2}" r="5" fill="white" stroke="#64748b" />`;
+
+/** Execution */
+document.getElementById('gen-ham').onclick = generateDefault;
+document.getElementById('run-btn').onclick = () => {
+    const n = parseInt(document.getElementById('num-qubits').value);
+    const hCost = parse(document.getElementById('qubo').value, n);
+    const hMix = parse(document.getElementById('mixer').value, n);
+    const steps = parseInt(document.getElementById('step').value);
+    const initType = document.getElementById('initialState').value;
+    if(!hCost.length) return alert("Hamiltonian mismatch.");
+
+    const engine = new QAOAEngine(n);
+    energyChart.data.labels = []; energyChart.data.datasets[0].data = [];
+    
+    let evals = 0;
+    const objective = (params) => {
+        engine.init(initType);
+        for(let p=0; p<steps; p++) engine.applyStep(params[p*2], params[p*2+1], hCost, hMix);
+        const e = engine.getExp(hCost);
+        evals++;
+        energyChart.data.labels.push(evals);
+        energyChart.data.datasets[0].data.push(e);
+        energyChart.update();
+        document.getElementById('cost-val').innerText = e.toFixed(4);
+        return e;
+    };
+
+    setTimeout(() => {
+        // Run with truly random starts each time
+        const initialParams = new Array(steps*2).fill(0).map(() => Math.random() * Math.PI);
+        const result = fmin.nelderMead(objective, initialParams);
+        
+        engine.init(initType);
+        for(let p=0; p<steps; p++) engine.applyStep(result.x[p*2], result.x[p*2+1], hCost, hMix);
+        
+        const list = [];
+        for(let i=0; i<engine.size; i++) {
+            const p = engine.re[i]**2 + engine.im[i]**2;
+            let energy = 0;
+            for(const t of hCost) {
+                let pop=0, tmp=i&t.mask; while(tmp){tmp&=(tmp-1); pop++;}
+                energy += (pop%2===0?1:-1)*t.coeff;
+            }
+            list.push({s: i.toString(2).padStart(n,'0'), p, e: energy});
+        }
+        const sorted = list.sort((a,b)=>b.p-a.p);
+        probChart.data.labels = sorted.slice(0,16).map(x=>x.s);
+        probChart.data.datasets[0].data = sorted.slice(0,16).map(x=>x.p);
+        probChart.update();
+        document.getElementById('subresult').innerHTML = sorted.slice(0,10).map(x=>`<tr><td class="p-2 text-indigo-600 font-bold">|${x.s}></td><td class="p-2">${(x.p*100).toFixed(1)}%</td><td class="p-2 text-slate-400">${x.e.toFixed(1)}</td></tr>`).join('');
+        drawCircuit(n, hCost, hMix, initType);
+        document.getElementById('status').innerText = `Finished in ${evals} evals.`;
+    }, 50);
+};
+
+initCharts();
+generateDefault();
+</script>
+</body>
+</html>
